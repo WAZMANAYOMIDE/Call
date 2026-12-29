@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Call</title>
+<style>
+:root{color-scheme:dark}
+body{margin:0;min-height:100vh;background:#111826;color:#f3f5fa;font:16px/1.4 system-ui,sans-serif}
+main{box-sizing:border-box;min-height:100vh;max-width:26rem;margin:auto;padding:2rem 1rem 1rem;display:flex;flex-direction:column;align-items:stretch;text-align:center}
+h1{font-size:1.8rem;font-weight:600;margin:0}
+main::before{content:"👤";order:-1;align-self:center;font-size:4rem;width:8rem;height:8rem;line-height:8rem;border-radius:50%;background:#2a3550;margin-bottom:1rem}
+h1{order:-1}#timer,#status{margin:.3rem 0;color:#aab4cc}
+.note{font-size:.85rem;color:#aab4cc}
+button,input{box-sizing:border-box;font:inherit;border:0;border-radius:2rem;padding:.9rem;margin:.3rem 0;background:#2a3550;color:#fff;width:100%}
+#go{background:#4f7cff;font-weight:700}
+#voices{margin-top:auto;display:grid;grid-template-columns:repeat(4,1fr);gap:.5rem;background:#1c2538;border-radius:1.5rem;padding:.8rem}
+#voices button{font-size:.75rem;padding:.3rem;height:4.4rem;border-radius:1.2rem;margin:0}
+button[aria-pressed=true]{background:#fff;color:#111826}
+#voices #reveal{grid-column:span 2}
+#end{background:#e5484d}
+#voices.guest{grid-template-columns:1fr 1fr}
+[hidden],#voices[hidden]{display:none}
+button:focus-visible{outline:3px solid #8fb0ff}
+</style>
+</head>
+<body>
+
+<main>
+<h1>Call</h1>
+<p class="note">This is a voice game. Any voice you hear on this call may be changed by an effect.</p>
+<input id="name" maxlength="30" placeholder="Name your call" aria-label="Call name">
+<button id="go">Start a call</button>
+<input id="link" readonly hidden aria-label="Invite link">
+<p id="status" role="status"></p>
+<p id="timer"></p>
+<button id="copy" hidden>Copy invite link</button>
+<div id="voices" class="guest">
+<button data-v="natural" aria-pressed="true" hidden>Natural voice</button>
+<button data-v="female" aria-pressed="false" hidden>Female voice</button>
+<button data-v="male" aria-pressed="false" hidden>Male voice</button>
+<button data-v="robot" aria-pressed="false" hidden>Robot voice</button>
+<button id="reveal" hidden>Reveal my real voice</button>
+<button id="mute" aria-pressed="false">Mute</button>
+<button id="end">End call</button>
+</div>
+<audio id="remote" autoplay></audio>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+// Only the owner sees the voice changer. This is the fingerprint of your secret code.
+const OWNER_HASH='c2dc9356f7f0f3f64f448253075ad95bf60407ac26a0cdc9f56ac5e9d33ef0ec';
+const ready=(async()=>{
+ let k=new URLSearchParams(location.search).get('owner');
+ if(k)history.replaceState(null,'',location.pathname+location.hash);
+ try{k=k||localStorage.getItem('ownerKey')}catch(e){}
+ if(!k)return;
+ const d=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(k));
+ if([...new Uint8Array(d)].map(b=>b.toString(16).padStart(2,'0')).join('')!==OWNER_HASH)return;
+ try{localStorage.setItem('ownerKey',k)}catch(e){}
+ document.querySelectorAll('[data-v],#reveal').forEach(b=>b.hidden=false);
+ $('voices').classList.remove('guest');
+})();
+const worklet=`
+class V extends AudioWorkletProcessor{
+ constructor(){super();this.b=new Float32Array(16384);this.w=0;this.p=0;this.t=0;this.m='natural';this.port.onmessage=e=>this.m=e.data}
+ process(i,o){const x=i[0][0],y=o[0][0];if(!x)return true;const W=2048,r=this.m=='female'?1.45:this.m=='male'?0.76:1;
+ for(let n=0;n<x.length;n++){this.b[this.w]=x[n];
+  if(this.m=='robot'){this.t+=2*Math.PI*60/sampleRate;y[n]=x[n]*Math.sin(this.t)*1.4}
+  else if(r==1)y[n]=x[n];
+  else{this.p=(this.p+(1-r)/W+1)%1;let s=0;
+   for(const k of[0,.5]){const q=(this.p+k)%1,pos=(this.w-q*W+16384)%16384,a=pos|0,f=pos-a;
+    s+=(this.b[a]*(1-f)+this.b[(a+1)%16384]*f)*Math.sin(Math.PI*q)**2}
+   y[n]=s}
+  this.w=(this.w+1)%16384}
+ return true}
+}
+registerProcessor('v',V);`;
+const [room,given='']=location.hash.slice(1).split('~');
+const title=t=>{document.querySelector('h1').textContent=document.title=t.trim()||'Call'};
+if(room){$('name').hidden=true;try{title(decodeURIComponent(given))}catch(e){}}
+$('name').oninput=()=>title($('name').value);
+let node,out,voice='natural';
+if(room)$('go').textContent='Answer the call';
+const say=t=>$('status').textContent=t;
+
+async function mic(){
+ const ctx=new AudioContext();
+ const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}});
+ await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([worklet],{type:'text/javascript'})));
+ node=new AudioWorkletNode(ctx,'v');
+ const dest=ctx.createMediaStreamDestination();
+ ctx.createMediaStreamSource(stream).connect(node).connect(dest);
+ await ctx.resume();
+ node.port.postMessage(voice);
+ out=dest.stream;
+}
+let current,tick;
+function wire(call){
+ current=call;
+ call.on('stream',s=>{clearInterval(tick);const t0=Date.now();tick=setInterval(()=>{const n=(Date.now()-t0)/1000|0;$('timer').textContent=(n/60|0)+':'+String(n%60).padStart(2,'0')},500);$('copy').hidden=$('link').hidden=true;$('remote').srcObject=s;say('Connected. Let the guessing begin.')});
+ call.on('close',()=>{clearInterval(tick);say('Call ended.')});
+}
+$('go').onclick=async()=>{
+ $('go').hidden=true;say('Allow the microphone…');
+ try{await mic()}catch(e){$('go').hidden=false;return say('Microphone blocked. Allow it and try again.')}
+ $('voices').hidden=false;
+ const peer=new Peer();
+ peer.on('error',()=>say('Could not connect. Refresh and try again with a new link.'));
+ peer.on('open',id=>{
+  if(room){say('Calling…');wire(peer.call(room,out))}
+  else{$('link').hidden=false;$('link').value=location.href.split(/[?#]/)[0]+'#'+id+'~'+encodeURIComponent($('name').value.trim());$('name').hidden=true;$('copy').hidden=false;say('Send this link to your friend and keep this page open.')}
+ });
+ peer.on('call',c=>{if(current&&current.open)return c.close();c.answer(out);wire(c)});
+};
+function setVoice(v){
+ voice=v;if(node)node.port.postMessage(v);
+ document.querySelectorAll('[data-v]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.v==v));
+}
+document.querySelectorAll('[data-v]').forEach(b=>b.onclick=()=>setVoice(b.dataset.v));
+$('reveal').onclick=()=>{setVoice('natural');say('Your real voice is on. Say hello!')};
+$('copy').onclick=async()=>{try{await navigator.clipboard.writeText($('link').value);say('Link copied. Send it to your friend.')}catch(e){$('link').select();say('Press and hold the link to copy it.')}};
+$('mute').onclick=()=>{if(!out)return;const t=out.getAudioTracks()[0];t.enabled=!t.enabled;$('mute').setAttribute('aria-pressed',!t.enabled)};
+$('end').onclick=()=>{if(current){current.close();clearInterval(tick);say('Call ended.')}};
+</script>
+</body>
+</html>
